@@ -38,11 +38,22 @@ func run() error {
 	}
 
 	client := tinvest.NewClient(ctx, cfg.Token)
-	// Источники портфеля. Т-Банк есть всегда; Финам — если задан FINAM_TOKEN.
+	// Источники портфеля. Т-Банк есть всегда; Финам — если задан FINAM_TOKEN;
+	// накопительный счёт — если задан TINVEST_SAVINGS (сумма вручную, в «Кеш»).
 	// Новый брокер — ещё один portfolio.Source в этом списке.
 	sources := []portfolio.Source{portfolio.NewTBankSource(client)}
 	if cfg.FinamToken != "" {
 		sources = append(sources, portfolio.NewFinamSource(finam.NewClient(cfg.FinamToken)))
+	}
+	if cfg.Savings != "" {
+		savings, err := tinvest.ParseDec(cfg.Savings)
+		if err != nil {
+			return fmt.Errorf("parse TINVEST_SAVINGS: %w", err)
+		}
+		if savings.Sign() < 0 {
+			return fmt.Errorf("TINVEST_SAVINGS must not be negative: %s", cfg.Savings)
+		}
+		sources = append(sources, portfolio.NewSavingsSource(savings))
 	}
 	cache := portfolio.NewCache(portfolio.NewCollector(client, sources...))
 

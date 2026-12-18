@@ -187,7 +187,7 @@ income)`; так считает виджет меню-бара. `rent` — ча�
 | Класс | Как узнаётся |
 | --- | --- |
 | Золото | тикеры `GLDRUB_TOM`/`GLDRUB_TOD` |
-| Кеш | рубли и валюта, фонды ликвидности (`LQDT`) |
+| Кеш | рубли и валюта, фонды ликвидности (`LQDT`), накопительный счёт из `TINVEST_SAVINGS` |
 | Недвижимость | паи ЗПИФ из справочника `realtyFunds` (`internal/portfolio/realty_funds.go`) |
 | Акции | тип инструмента «акция» у брокера |
 | Вне классов | облигации и прочие фонды: входят только в полную стоимость |
@@ -242,6 +242,7 @@ income)`; так считает виджет меню-бара. `rent` — ча�
 | --- | :---: | --- |
 | `TINVEST_TOKEN` | ✓ | Токен T-Invest API (достаточно read-only) |
 | `FINAM_TOKEN` |  | Секрет Finam Trade API; без него счета Финама (недвижимость) не подтягиваются |
+| `TINVEST_SAVINGS` |  | Остаток накопительного счёта в рублях (`500000`), задаётся вручную — API у Т-Банка нет; идёт в «Кеш» |
 | `TINVEST_REGISTRY_FILE` |  | Реестр доходности (`Реестр.md`) |
 | `TINVEST_REGISTRY_SCHEDULE` |  | Когда обновлять реестр: `Mon,Fri 11:00` или `11:00` для ежедневного |
 | `TINVEST_PORTFOLIO_FILE` |  | Файл с таблицами долей (`Портфель.md`) |
@@ -335,6 +336,7 @@ docker run --rm -e TINVEST_TOKEN=… tinvest
     environment:
       TINVEST_TOKEN: "…"
       FINAM_TOKEN: "…"   # необязательно: счета Финама (недвижимость)
+      TINVEST_SAVINGS: "500000"   # необязательно: остаток накопительного счёта, в «Кеш»
       TINVEST_REGISTRY_FILE: "/vault/Финансы/Портфель/Реестр.md"
       TINVEST_REGISTRY_SCHEDULE: "Mon,Fri 11:00"
       TINVEST_PORTFOLIO_FILE: "/vault/Финансы/Портфель/Портфель.md"

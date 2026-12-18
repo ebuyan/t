@@ -11,6 +11,10 @@ type Config struct {
 	// счета Финама (недвижимость) не подтягиваются.
 	FinamToken string `envconfig:"FINAM_TOKEN"`
 
+	// Savings — остаток накопительного счёта в рублях (напр. "500000"), задаётся
+	// вручную: API для него у Т-Банка нет. Идёт в «Кеш». Пустой — не учитывается.
+	Savings string `envconfig:"TINVEST_SAVINGS"`
+
 	RegistryFile     string `envconfig:"TINVEST_REGISTRY_FILE"`
 	RegistrySchedule string `envconfig:"TINVEST_REGISTRY_SCHEDULE"`
 

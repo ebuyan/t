@@ -251,3 +251,39 @@ func TestPayoutsByTicker(t *testing.T) {
 		t.Errorf("Rent = %s, ожидалось 500", got)
 	}
 }
+
+// Накопительный счёт — целиком «Кеш»: растит полную стоимость и базу долей, но
+// не доходность и не изменение за день.
+func TestSavingsSourceGoesToCash(t *testing.T) {
+	ctx := t.Context()
+	part, err := NewSavingsSource(dec(t, "500000")).Portfolio(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tbank := &SourcePortfolio{
+		Value:     dec(t, "1000000"),
+		DayChange: dec(t, "1000"),
+		Positions: []Position{
+			position(t, "SBER", KindShare, "950000", "50000", "1000"),
+			position(t, "RUB000UTSTOM", KindCurrency, "50000", "0", "0"),
+		},
+	}
+	s := buildSnapshot(time.Now(), []*SourcePortfolio{tbank, part})
+
+	for name, c := range map[string][2]string{
+		"PortfolioValue": {s.PortfolioValue.String(0), "1500000"},
+		"Cash":           {s.Cash.String(0), "550000"},
+		"ShareBase":      {s.ShareBase().String(0), "1500000"},
+		"DayChange":      {s.DayChange.String(0), "1000"},
+		"Yield":          {s.Yield().String(0), "50000"},
+	} {
+		if c[0] != c[1] {
+			t.Errorf("%s = %s, want %s", name, c[0], c[1])
+		}
+	}
+
+	p, err := NewSavingsSource(dec(t, "500000")).Payouts(ctx, time.Now())
+	if err != nil || !p.Total.IsZero() {
+		t.Errorf("Payouts = %+v, %v; want zero", p, err)
+	}
+}
