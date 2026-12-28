@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -109,13 +110,37 @@ func (c *Client) do(ctx context.Context, service, method string, body []byte, re
 
 	if httpResp.StatusCode != http.StatusOK {
 		retryable := httpResp.StatusCode == http.StatusTooManyRequests || httpResp.StatusCode >= 500
-		return retryable, fmt.Errorf("%s: HTTP %d: %s", method, httpResp.StatusCode, apiError(raw))
+		return retryable, &APIError{Method: method, Status: httpResp.StatusCode, Message: apiError(raw)}
 	}
 
 	if err := json.Unmarshal(raw, resp); err != nil {
 		return false, fmt.Errorf("unmarshal response %s: %w", method, err)
 	}
 	return false, nil
+}
+
+// APIError — ответ API с кодом, отличным от 200.
+type APIError struct {
+	Method  string
+	Status  int
+	Message string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s: HTTP %d: %s", e.Method, e.Status, e.Message)
+}
+
+// IsNotFound — API ответил, что такого объекта нет. Это окончательный ответ, в
+// отличие от сбоя сети, лимита или токена.
+func IsNotFound(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Status == http.StatusNotFound
+}
+
+// IsUnauthorized — API отверг токен.
+func IsUnauthorized(err error) bool {
+	var e *APIError
+	return errors.As(err, &e) && e.Status == http.StatusUnauthorized
 }
 
 // apiError вытаскивает человекочитаемое описание из тела ошибки API.

@@ -4,10 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
-
-	"tinvest/internal/tinvest"
 )
 
 // TTL кешей. Лёгкий срез (GetPortfolio) обновляем часто — он и на странице, и в
@@ -18,70 +17,9 @@ const (
 	snapshotTTL  = time.Minute
 	metaTTL      = time.Hour
 	dividendsTTL = time.Hour
+	// retryTTL — как часто добирать неполную справку или выплаты.
+	retryTTL = 5 * time.Minute
 )
-
-// Collector собирает срез из всех источников (брокеров) и справку по акциям.
-type Collector struct {
-	sources []Source
-	// ref — справочник акций (названия, секторы, дивидендная доходность) для
-	// любой бумаги Мосбиржи, где бы она ни лежала.
-	ref *tinvest.Client
-}
-
-// NewCollector создаёт сборщик по списку источников. ref — клиент T-Invest API для
-// справки по акциям.
-func NewCollector(ref *tinvest.Client, sources ...Source) *Collector {
-	return &Collector{sources: sources, ref: ref}
-}
-
-// Snapshot собирает лёгкий срез по всем источникам. Ошибка любого источника —
-// ошибка всего среза: неполный срез испортил бы доли и реестр, а кеш тем временем
-// отдаёт прошлый целый.
-func (c *Collector) Snapshot(ctx context.Context) (*Snapshot, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-
-	parts := make([]*SourcePortfolio, 0, len(c.sources))
-	for _, src := range c.sources {
-		part, err := src.Portfolio(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", src.Name(), err)
-		}
-		parts = append(parts, part)
-	}
-	return buildSnapshot(time.Now(), parts), nil
-}
-
-// Dividends собирает полученные за всё время выплаты по всем источникам. Долгая
-// история, поэтому отдельно от среза.
-func (c *Collector) Dividends(ctx context.Context) (Payouts, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-
-	now := time.Now()
-	var total Payouts
-	for _, src := range c.sources {
-		d, err := src.Payouts(ctx, now)
-		if err != nil {
-			return Payouts{}, fmt.Errorf("%s payouts: %w", src.Name(), err)
-		}
-		total = total.Add(d)
-	}
-	return total, nil
-}
-
-// Meta собирает справку по акциям среза (дорого: ShareBy + GetDividends на
-// бумагу). Заодно предупреждает о позициях вне классов — раз в час, а не на
-// каждом минутном срезе.
-func (c *Collector) Meta(ctx context.Context, s *Snapshot) (*Meta, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	if len(s.Unclassified) > 0 {
-		slog.WarnContext(ctx, "positions outside asset classes, counted only in portfolio value",
-			slog.Any("tickers", s.Unclassified))
-	}
-	return collectMeta(ctx, c.ref, s.Holdings)
-}
 
 // Cache хранит последний срез и метаданные. Из среза читают и веб-страница, и
 // задачи по расписанию — в API ходит только фоновое обновление.
@@ -97,10 +35,16 @@ type Cache struct {
 	divs    Payouts
 	divsAt  time.Time
 	divsOK  bool
+
+	// Для Health: старт сервиса, последняя попытка собрать срез и её итог по
+	// источникам.
+	startedAt time.Time
+	triedAt   time.Time
+	states    []sourceState
 }
 
 func NewCache(col *Collector) *Cache {
-	return &Cache{col: col}
+	return &Cache{col: col, startedAt: time.Now()}
 }
 
 // Snapshot возвращает последний срез и время его сбора. Пока ни одного успешного
@@ -138,19 +82,37 @@ func (c *Cache) Dividends() (Payouts, time.Time, error) {
 	return c.divs, c.divsAt, nil
 }
 
-// refreshSnapshot собирает свежий срез. Неудачу логирует, но прошлый срез не
-// затирает: лучше отдать чуть устаревшие данные, чем ошибку.
-func (c *Cache) refreshSnapshot(ctx context.Context) {
+// CompleteDividends — выплаты для записи в реестр: ошибка, если истории хотя бы
+// одного источника нет, — income без неё испортил бы ряд.
+func (c *Cache) CompleteDividends() (Payouts, error) {
+	divs, _, err := c.Dividends()
+	if err != nil {
+		return Payouts{}, err
+	}
+	if len(divs.Missing) > 0 {
+		return Payouts{}, fmt.Errorf("dividends are incomplete, no data from: %s", strings.Join(divs.Missing, ", "))
+	}
+	return divs, nil
+}
+
+// refreshSnapshot собирает свежий срез. Полную неудачу логирует, но прошлый срез
+// не затирает: лучше отдать чуть устаревшие данные, чем ошибку. Возвращает true,
+// если появились данные источника, которых раньше не было совсем: тогда справку и
+// выплаты надо собрать заново, не дожидаясь часа.
+func (c *Cache) refreshSnapshot(ctx context.Context) (appeared bool) {
 	s, err := c.col.Snapshot(ctx)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.triedAt, c.states = time.Now(), c.col.lastStates
 	if err != nil {
 		c.snapErr = err
 		slog.ErrorContext(ctx, "snapshot refresh failed", slog.Any("error", err))
-		return
+		return false
 	}
+	appeared = c.snap == nil || s.missingSources() < c.snap.missingSources()
 	c.snap, c.snapAt, c.snapErr = s, time.Now(), nil
+	return appeared
 }
 
 // refreshMeta обновляет метаданные по бумагам последнего среза. Без среза
@@ -170,21 +132,31 @@ func (c *Cache) refreshMeta(ctx context.Context) {
 	c.meta, c.metaAt = m, time.Now()
 }
 
-// refreshDividends обновляет сумму выплат. Неудачу логирует, прошлую сумму не
-// затирает — как и со срезом.
+// refreshDividends обновляет сумму выплат. У неответившего источника остаётся
+// прошлая сумма — как и со срезом.
 func (c *Cache) refreshDividends(ctx context.Context) {
-	d, err := c.col.Dividends(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx, "dividends refresh failed", slog.Any("error", err))
-		return
-	}
+	d := c.col.Dividends(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.divs, c.divsAt, c.divsOK = d, time.Now(), true
 }
 
+// retryIncomplete добирает то, чего не хватает: справку, если в ней нет какой-то
+// акции среза (сбой или новая покупка), и выплаты, если какой-то источник ещё ни
+// разу их не отдал.
+func (c *Cache) retryIncomplete(ctx context.Context) {
+	if s, _, err := c.Snapshot(); err == nil {
+		if m, _, err := c.Meta(); err != nil || m.CheckCovers(s) != nil {
+			c.refreshMeta(ctx)
+		}
+	}
+	if _, err := c.CompleteDividends(); err != nil {
+		c.refreshDividends(ctx)
+	}
+}
+
 // Run обновляет срез каждые snapshotTTL, метаданные и дивиденды — каждые свои
-// TTL, пока жив ctx. Сразу на старте собирает всё.
+// TTL, неполное добирает каждые retryTTL, пока жив ctx. Сразу на старте собирает всё.
 func (c *Cache) Run(ctx context.Context) {
 	c.refreshSnapshot(ctx)
 	c.refreshMeta(ctx)
@@ -193,6 +165,8 @@ func (c *Cache) Run(ctx context.Context) {
 	snapT := time.NewTicker(snapshotTTL)
 	metaT := time.NewTicker(metaTTL)
 	divT := time.NewTicker(dividendsTTL)
+	retryT := time.NewTicker(retryTTL)
+	defer retryT.Stop()
 	defer snapT.Stop()
 	defer metaT.Stop()
 	defer divT.Stop()
@@ -202,7 +176,12 @@ func (c *Cache) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-snapT.C:
-			c.refreshSnapshot(ctx)
+			if c.refreshSnapshot(ctx) {
+				c.refreshMeta(ctx)
+				c.refreshDividends(ctx)
+			}
+		case <-retryT.C:
+			c.retryIncomplete(ctx)
 		case <-metaT.C:
 			c.refreshMeta(ctx)
 		case <-divT.C:

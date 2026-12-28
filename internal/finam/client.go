@@ -29,6 +29,9 @@ const jwtTTL = 10 * time.Minute
 // перевыпустить и повторить запрос.
 var errUnauthorized = errors.New("unauthorized")
 
+// IsUnauthorized — Финам отверг токен (HTTP 401), повтор не поможет.
+func IsUnauthorized(err error) bool { return errors.Is(err, errUnauthorized) }
+
 // Client ходит в Finam Trade API. Секрет из личного кабинета («Токены») живёт
 // долго, а в запросы идёт короткоживущий JWT, который клиент выпускает сам.
 type Client struct {

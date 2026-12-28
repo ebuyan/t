@@ -1,6 +1,7 @@
 package portfolio
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -10,7 +11,9 @@ import (
 // YieldView — модель веб-страницы доходности: всё уже отформатировано в строки,
 // чтобы шаблон в пакете web ничего не считал.
 type YieldView struct {
-	Updated      string
+	Updated string
+	// Warnings — по строке на источник, данные которого устарели или неполны.
+	Warnings     []string
 	Total        string // полная стоимость портфеля (акции + золото + кеш)
 	Income       string // доход за всё время: переоценка позиций плюс дивиденды
 	IncomePct    string // относительная доходность
@@ -93,9 +96,10 @@ func BuildYieldView(s *Snapshot, m *Meta, payouts Payouts, updated time.Time) Yi
 	base := s.ShareBase() // доли считаем от акции + золото + недвижимость + кеш
 
 	v := YieldView{
-		Updated: updated.Format("2006-01-02 15:04:05 MST"),
-		Total:   money(s.PortfolioValue),
-		Income:  signedMoney(income),
+		Updated:  updated.Format("2006-01-02 15:04:05 MST"),
+		Warnings: sourceWarnings(SourceIssues(s, payouts)),
+		Total:    money(s.PortfolioValue),
+		Income:   signedMoney(income),
 		// Доходность — к вложенному в акции + золото + недвижимость (кеш дохода
 		// не даёт).
 		// Дивиденды уже выведены из позиций, поэтому знаменатель считаем от
@@ -130,6 +134,67 @@ func BuildYieldView(s *Snapshot, m *Meta, payouts Payouts, updated time.Time) Yi
 		}
 	}
 	return v
+}
+
+// sourceTitles — названия источников для страницы и виджета.
+var sourceTitles = map[string]string{"tbank": "Т-Банк", "finam": "Финам"}
+
+// sourceTitle — название источника; незнакомый остаётся под своим именем.
+func sourceTitle(source string) string {
+	if t, ok := sourceTitles[source]; ok {
+		return t
+	}
+	return source
+}
+
+// SourceIssue — чего не хватает в сводке по одному источнику, для показа.
+type SourceIssue struct {
+	Title string
+	// Down — источник не ответил; At — от какого момента взяты его данные
+	// (нулевое — данных нет совсем).
+	Down bool
+	At   time.Time
+	// PayoutsMissing — нет его истории выплат, доход за всё время занижен.
+	PayoutsMissing bool
+}
+
+// SourceIssues сводит пробелы среза и выплат: одна запись на источник.
+func SourceIssues(s *Snapshot, payouts Payouts) []SourceIssue {
+	issues := make([]SourceIssue, 0, len(s.Gaps)+len(payouts.Missing))
+	for _, g := range s.Gaps {
+		issues = append(issues, SourceIssue{
+			Title: sourceTitle(g.Source), Down: true, At: g.At,
+			PayoutsMissing: slices.Contains(payouts.Missing, g.Source),
+		})
+	}
+	for _, name := range payouts.Missing {
+		if !slices.ContainsFunc(s.Gaps, func(g SourceGap) bool { return g.Source == name }) {
+			issues = append(issues, SourceIssue{Title: sourceTitle(name), PayoutsMissing: true})
+		}
+	}
+	return issues
+}
+
+// sourceWarnings — строки предупреждений для страницы.
+func sourceWarnings(issues []SourceIssue) []string {
+	res := make([]string, 0, len(issues))
+	for i := range issues {
+		is := &issues[i]
+		const noPayouts = "нет истории выплат, доход за всё время неполный"
+		switch {
+		case !is.Down:
+			res = append(res, is.Title+": "+noPayouts)
+		case is.At.IsZero():
+			res = append(res, is.Title+" не отвечает: данных нет, суммы неполные")
+		default:
+			w := is.Title + " не отвечает: данные на " + is.At.Format("02.01.2006 15:04")
+			if is.PayoutsMissing {
+				w += "; " + noPayouts
+			}
+			res = append(res, w)
+		}
+	}
+	return res
 }
 
 // holdingRow — строка состава: изменение за сегодня для сортировки и уже готовое

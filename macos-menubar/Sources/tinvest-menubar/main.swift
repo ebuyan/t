@@ -59,12 +59,37 @@ struct Today: Decodable {
     let cash: Double
     let holdings: [Holding]
     let updated: String
+    // staleSources — брокеры с устаревшими или неполными данными. Поля нет, если всё цело.
+    let staleSources: [StaleSource]?
 
     enum CodingKeys: String, CodingKey {
         case portfolioValue = "portfolio_value"
         case total, income, dividends, rent, shares, gold, realty, cash, holdings, updated
         case dayChange = "day_change"
         case dayChangePct = "day_change_pct"
+        case staleSources = "stale_sources"
+    }
+}
+
+// StaleSource — проблемный брокер. down — не отвечает (без updated его данных в
+// сводке нет совсем), payoutsMissing — нет истории выплат, доход неполный.
+struct StaleSource: Decodable {
+    let name: String
+    let down: Bool
+    let updated: String?
+    let payoutsMissing: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case name, down, updated
+        case payoutsMissing = "payouts_missing"
+    }
+
+    var summary: String {
+        if down && updated == nil { return "нет данных" }
+        var parts: [String] = []
+        if let updated { parts.append("данные на \(shortDateTime(updated))") }
+        if payoutsMissing { parts.append("нет выплат") }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -221,6 +246,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withKey("Выход", #selector(quit), "q"))
         menu.addItem(.separator())
         menu.addItem(footerItem("Обновлено в \(shortTime(t.updated))"))
+        for s in t.staleSources ?? [] {
+            menu.addItem(footerItem("⚠︎ \(s.name): \(s.summary)"))
+        }
         statusItem.menu = menu
     }
 
@@ -505,13 +533,17 @@ private func yieldPct(_ value: Double, _ yield: Double) -> Double {
 }
 
 // shortTime вытаскивает ЧЧ:ММ из RFC3339-метки обновления.
-private func shortTime(_ rfc3339: String) -> String {
+private func shortTime(_ rfc3339: String) -> String { formatTime(rfc3339, "HH:mm") }
+
+private func shortDateTime(_ rfc3339: String) -> String { formatTime(rfc3339, "dd.MM HH:mm") }
+
+private func formatTime(_ rfc3339: String, _ format: String) -> String {
     let iso = ISO8601DateFormatter()
     iso.formatOptions = [.withInternetDateTime]
     guard let date = iso.date(from: rfc3339) else { return rfc3339 }
     let out = DateFormatter()
     out.locale = Locale(identifier: "ru_RU")
-    out.dateFormat = "HH:mm"
+    out.dateFormat = format
     return out.string(from: date)
 }
 

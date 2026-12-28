@@ -73,9 +73,13 @@ type Payouts struct {
 	// Rent — часть Total по паям недвижимости (realtyFunds). Класс выплаты, как
 	// и позиции, определяет бумага, а не брокер.
 	Rent tinvest.Dec
+	// Missing — источники, чьей истории выплат нет совсем: Total без них занижен.
+	// Заполняет Collector; лежит рядом с суммой, чтобы их нельзя было прочитать
+	// из кеша порознь.
+	Missing []string
 }
 
-// Add складывает выплаты двух источников.
+// Add складывает суммы выплат двух источников (Missing не переносит).
 func (p Payouts) Add(o Payouts) Payouts {
 	return Payouts{Total: p.Total.Add(o.Total), Rent: p.Rent.Add(o.Rent)}
 }

@@ -34,9 +34,7 @@ func Serve(ctx context.Context, cfg Config) {
 	mux.HandleFunc("/api/today", handleAPIToday(cfg))
 	mux.HandleFunc("/sync/registry", handleSyncRegistry(cfg))
 	mux.HandleFunc("/sync/portfolio", handleSyncPortfolio(cfg))
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	})
+	mux.HandleFunc("/healthz", handleHealthz(cfg))
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
@@ -146,6 +144,33 @@ type todayResponse struct {
 	Cash     json.Number   `json:"cash"`
 	Holdings []holdingJSON `json:"holdings"`
 	Updated  string        `json:"updated"`
+	// StaleSources — брокеры с устаревшими или неполными данными; поля нет, если всё цело.
+	StaleSources []staleSourceJSON `json:"stale_sources,omitempty"`
+}
+
+// staleSourceJSON — брокер, данные которого устарели или неполны.
+type staleSourceJSON struct {
+	Name string `json:"name"`
+	// Down — брокер не отвечает; updated — от какого момента его данные, без
+	// updated данных нет совсем, и суммы сводки неполные.
+	Down    bool   `json:"down"`
+	Updated string `json:"updated,omitempty"`
+	// PayoutsMissing — нет его истории выплат: dividends и rent занижены.
+	PayoutsMissing bool `json:"payouts_missing"`
+}
+
+// staleSources переводит проблемы источников в JSON-вид; пусто, если всё цело.
+func staleSources(issues []portfolio.SourceIssue) []staleSourceJSON {
+	res := make([]staleSourceJSON, 0, len(issues))
+	for i := range issues {
+		is := &issues[i]
+		stale := staleSourceJSON{Name: is.Title, Down: is.Down, PayoutsMissing: is.PayoutsMissing}
+		if !is.At.IsZero() {
+			stale.Updated = is.At.Format(time.RFC3339)
+		}
+		res = append(res, stale)
+	}
+	return res
 }
 
 // handleAPIToday отдаёт JSON-сводку из кеша: полная стоимость портфеля, изменение
@@ -182,6 +207,7 @@ func handleAPIToday(cfg Config) http.HandlerFunc {
 			Cash:           num(s.Cash),
 			Holdings:       make([]holdingJSON, 0, len(s.Holdings)+len(s.RealtyHoldings)+1),
 			Updated:        updated.Format(time.RFC3339),
+			StaleSources:   staleSources(portfolio.SourceIssues(s, divs)),
 		}
 		add := func(class string, hs []portfolio.Holding) {
 			for _, h := range hs {
@@ -212,6 +238,41 @@ func handleAPIToday(cfg Config) http.HandlerFunc {
 		w.Header().Set("Cache-Control", "no-store")
 		if err := json.NewEncoder(w).Encode(resp); err != nil {
 			slog.ErrorContext(r.Context(), "render api today error", slog.Any("error", err))
+		}
+	}
+}
+
+// healthResponse — ответ /healthz.
+type healthResponse struct {
+	Status   string              `json:"status"` // ok | fail
+	Problems []healthProblemJSON `json:"problems"`
+}
+
+// healthProblemJSON — одна проблема. Текста ошибки тут нет намеренно: ручка без
+// авторизации, подробности — в логе.
+type healthProblemJSON struct {
+	Reason string `json:"reason"` // token_rejected | source_down | snapshot_stalled
+	Source string `json:"source,omitempty"`
+	Since  string `json:"since"`
+}
+
+// handleHealthz отдаёт 200, если данные обновляются, и 503 со списком проблем,
+// если нет. Для внешнего мониторинга; перезапуск контейнера эти проблемы не лечит.
+func handleHealthz(cfg Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		resp := healthResponse{Status: "ok", Problems: []healthProblemJSON{}}
+		code := http.StatusOK
+		for _, p := range cfg.Cache.Health(time.Now()) {
+			resp.Status, code = "fail", http.StatusServiceUnavailable
+			resp.Problems = append(resp.Problems, healthProblemJSON{
+				Reason: string(p.Reason), Source: p.Title, Since: p.Since.Format(time.RFC3339),
+			})
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(code)
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			slog.ErrorContext(r.Context(), "render healthz error", slog.Any("error", err))
 		}
 	}
 }

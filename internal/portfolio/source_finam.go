@@ -99,7 +99,7 @@ func (f *FinamSource) addAccount(ctx context.Context, acc *finam.Account, part *
 			p.Name = a.Name
 		case !knownByTicker(p.Ticker):
 			// Без справки класс не определить: акция молча ушла бы «вне классов»
-			// и занизила доли и реестр. Лучше ошибка среза — кеш отдаст прошлый.
+			// и занизила доли и реестр. Лучше ошибка источника — срез возьмёт его прошлые данные.
 			return fmt.Errorf("finam asset %s: %w", pos.Symbol, err)
 		}
 		// Иначе класс известен по тикеру (золото, LQDT, ЗПИФ), справка не нужна.

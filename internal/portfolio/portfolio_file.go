@@ -44,6 +44,12 @@ var sectorNames = map[string]string{
 // волте, поэтому запись идёт во временный файл рядом и атомарный rename —
 // оборванная запись не оставит половину таблицы.
 func UpdatePortfolioFile(ctx context.Context, path string, s *Snapshot, m *Meta) error {
+	if err := s.CheckRecordable(); err != nil {
+		return err
+	}
+	if err := m.CheckCovers(s); err != nil {
+		return err
+	}
 	//nolint:gosec // путь берётся из доверенного env-конфига, не из пользовательского ввода
 	content, err := os.ReadFile(path)
 	if err != nil {

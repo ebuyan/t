@@ -97,7 +97,7 @@ func registrySync(c *portfolio.Cache, registryFile, portfolioFile string) func(c
 		return nil
 	}
 	return func(ctx context.Context, s *portfolio.Snapshot) error {
-		divs, _, err := c.Dividends()
+		divs, err := c.CompleteDividends()
 		if err != nil {
 			return err
 		}
@@ -145,7 +145,7 @@ func startRegistrySchedule(ctx context.Context, c *portfolio.Cache, schCfg, regi
 		}
 		// Без истории выплат запись пропускаем: income без дивидендов испортил бы
 		// ряд, а следующее срабатывание запишет уже полную цифру.
-		divs, _, err := c.Dividends()
+		divs, err := c.CompleteDividends()
 		if err != nil {
 			return err
 		}

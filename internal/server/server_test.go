@@ -2,9 +2,12 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"tinvest/internal/portfolio"
 )
@@ -66,5 +69,49 @@ func TestSyncRegistryNoData(t *testing.T) {
 	}
 	if called {
 		t.Error("SyncRegistry не должен вызываться без собранного среза")
+	}
+}
+
+// brokenSource — брокер, который не отвечает; okSource — живой.
+type brokenSource struct{ okSource }
+
+func (brokenSource) Name() string { return "finam" }
+
+func (brokenSource) Portfolio(context.Context) (*portfolio.SourcePortfolio, error) {
+	return nil, errors.New("HTTP 401")
+}
+
+type okSource struct{}
+
+func (okSource) Name() string { return "tbank" }
+
+func (okSource) Portfolio(context.Context) (*portfolio.SourcePortfolio, error) {
+	// Золото: справка по акциям (сеть) для него не запрашивается.
+	return &portfolio.SourcePortfolio{Positions: []portfolio.Position{{Ticker: "GLDRUB_TOM"}}}, nil
+}
+
+func (okSource) Payouts(context.Context, time.Time) (portfolio.Payouts, error) {
+	return portfolio.Payouts{}, nil
+}
+
+func TestStaleSourceShown(t *testing.T) {
+	cache := portfolio.NewCache(portfolio.NewCollector(nil, okSource{}, brokenSource{}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // Run соберёт всё один раз и выйдет
+	cache.Run(ctx)
+
+	for path, want := range map[string]string{
+		"/api/today": `"stale_sources":[{"name":"Финам","down":true,"payouts_missing":false}]`,
+		"/":          "Финам не отвечает: данных нет, суммы неполные",
+	} {
+		h := handleIndex(Config{Cache: cache})
+		if path != "/" {
+			h = handleAPIToday(Config{Cache: cache})
+		}
+		rec := httptest.NewRecorder()
+		h(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: код %d, в ответе нет %q", path, rec.Code, want)
+		}
 	}
 }

@@ -83,6 +83,8 @@ type Snapshot struct {
 	// Unclassified — тикеры позиций вне классов (облигации, прочие фонды): они
 	// входят только в PortfolioValue. Список уходит в лог предупреждением.
 	Unclassified []string
+	// Gaps — источники, не ответившие при этом сборе: их данные прошлые или их нет.
+	Gaps []SourceGap
 }
 
 // Yield — курсовой доход за всё время по всем классам (без дивидендов и выплат:
@@ -98,6 +100,32 @@ type Meta struct {
 	Names     map[string]string      // тикер → название
 	Sectors   map[string]string      // тикер → сектор
 	Dividends map[string]tinvest.Dec // тикер → дивидендная доходность за год
+	// NotFound — акции, которых в справочнике нет: названия и сектора у них не
+	// будет, ждать их незачем.
+	NotFound map[string]bool
+}
+
+// shareRef — справочник акций; в работе это *tinvest.Client.
+type shareRef interface {
+	ShareByUID(ctx context.Context, uid string) (*tinvest.Instrument, error)
+	ShareByTicker(ctx context.Context, ticker string) (*tinvest.Instrument, error)
+	Dividends(ctx context.Context, uid string, from, to time.Time) ([]tinvest.Dividend, error)
+}
+
+// CheckCovers — есть ли справка по всем акциям среза. Без неё в Портфель.md
+// попали бы пустые названия и секторы.
+func (m *Meta) CheckCovers(s *Snapshot) error {
+	var bad []string
+	for i := range s.Holdings {
+		t := s.Holdings[i].Ticker
+		if _, ok := m.Names[t]; !ok && !m.NotFound[t] {
+			bad = append(bad, t)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("share info is incomplete, no data for: %s", strings.Join(bad, ", "))
+	}
+	return nil
 }
 
 // finish считает итоги среза, когда все брокеры уже сложены.
@@ -117,11 +145,14 @@ func (s *Snapshot) finish() {
 // доходность за текущий год. Справочник — T-Invest API для любой бумаги
 // Мосбиржи: по UID, если акция лежит в Т-Банке, иначе по тикеру. Это дорогая
 // часть — ShareBy и GetDividends на каждую бумагу, — поэтому обновляется реже.
-func collectMeta(ctx context.Context, c *tinvest.Client, holdings []Holding) (*Meta, error) {
+// Любой сбой — ошибка целиком: неполную справку нельзя принять за готовую, а кеш
+// тем временем отдаёт прошлую. Пропускаются только бумаги, которых в справочнике нет.
+func collectMeta(ctx context.Context, c shareRef, holdings []Holding) (*Meta, error) {
 	m := &Meta{
 		Names:     map[string]string{},
 		Sectors:   map[string]string{},
 		Dividends: map[string]tinvest.Dec{},
+		NotFound:  map[string]bool{},
 	}
 
 	year := time.Now().Year()
@@ -132,12 +163,13 @@ func collectMeta(ctx context.Context, c *tinvest.Client, holdings []Holding) (*M
 		inst, err := shareInfo(ctx, c, &h)
 		switch {
 		case err == nil:
-		case h.UID == "":
+		case h.UID == "" && tinvest.IsNotFound(err):
 			// Акция другого брокера, которую справочник T-Invest не нашёл по
 			// тикеру (другой режим торгов и т.п.): без названия и сектора, но
 			// остальные бумаги справку получат.
 			slog.WarnContext(ctx, "share info by ticker failed, skipping",
 				slog.String("ticker", h.Ticker), slog.Any("error", err))
+			m.NotFound[h.Ticker] = true
 			continue
 		default:
 			return nil, err
@@ -147,9 +179,7 @@ func collectMeta(ctx context.Context, c *tinvest.Client, holdings []Holding) (*M
 
 		divs, err := c.Dividends(ctx, inst.UID, from, to)
 		if err != nil {
-			slog.WarnContext(ctx, "dividends fetch failed, skipping",
-				slog.String("ticker", h.Ticker), slog.Any("error", err))
-			continue
+			return nil, fmt.Errorf("dividends %s: %w", h.Ticker, err)
 		}
 		y := tinvest.YearDividendYield(divs, year)
 		if y.IsZero() {
@@ -161,7 +191,7 @@ func collectMeta(ctx context.Context, c *tinvest.Client, holdings []Holding) (*M
 }
 
 // shareInfo — справка по акции: по UID Т-Банка, если он есть, иначе по тикеру.
-func shareInfo(ctx context.Context, c *tinvest.Client, h *Holding) (*tinvest.Instrument, error) {
+func shareInfo(ctx context.Context, c shareRef, h *Holding) (*tinvest.Instrument, error) {
 	if h.UID != "" {
 		inst, err := c.ShareByUID(ctx, h.UID)
 		if err != nil {

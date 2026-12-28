@@ -61,6 +61,9 @@ func (e registryEntry) render() []string {
 // пишется через атомарную замену — файл живёт в синкающемся волте.
 // dividends — полученные за всё время выплаты на момент среза.
 func UpdateRegistryFile(ctx context.Context, path string, s *Snapshot, dividends tinvest.Dec) error {
+	if err := s.CheckRecordable(); err != nil {
+		return err
+	}
 	//nolint:gosec // путь берётся из доверенного env-конфига, не из пользовательского ввода
 	content, err := os.ReadFile(path)
 	if err != nil {
